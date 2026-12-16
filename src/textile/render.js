@@ -269,11 +269,11 @@ function midTone(colors, f = 1) {
   return rgb([avg(0), avg(1), avg(2)], f);
 }
 
-// Original edge shading: fixed 2 px bands. Used for text, and for everything
-// in designs without anti-moiré, so those render exactly as before.
+// Original edge shading: fixed 2 px bands. Used for everything in designs
+// without anti-moiré, so those render exactly as before.
 const CRISP_SHADING = { band: 2, highlight: 30, shade: -40, shadowOffset: 2, shadowAlpha: 0.25 };
 
-// Anti-moiré ground: each thread is shaded as a round yarn, lit from the top
+// Anti-moiré: each thread, letters included, is shaded as a round yarn, lit from the top
 // left (Lambert: brightness ∝ the surface normal · the light). Brightness is near
 // flat over the crown and rolls off steeply toward the edges, into the darker
 // gaps between yarns. It is drawn as a gradient in layout px, so a larger export
@@ -281,7 +281,7 @@ const CRISP_SHADING = { band: 2, highlight: 30, shade: -40, shadowOffset: 2, sha
 // hard steps left to alias when the graphic is shown small.
 const ROUND_YARN = {
   light: [-0.37, 0.93], // across the yarn, toward the viewer: from the top or left
-  ambient: 0.55, // brightness at the edge facing away from the light; also the gap
+  ambient: 0.55, // brightness at the edge facing away from the light; also the gaps
   diffuse: 0.5,
   stops: 13,
   shadowAlpha: 0.12,
@@ -430,20 +430,25 @@ export function renderTextile(canvas, params, layout, scale = 1) {
     return row % 2 === 0 ? weftColor1 : weftColor2;
   };
 
-  // Anti-moiré softens the ground only; text and its shadow keep the crisp,
-  // high-contrast shading so the lettering reads as before.
-  const groundShading = antiMoire ? roundShading(threadWidth) : CRISP_SHADING;
+  // Anti-moiré shades every yarn round, letters included, so the lettering is
+  // woven into the cloth like the ground.
+  const shading = antiMoire ? roundShading(threadWidth) : CRISP_SHADING;
   const gradients = new Map();
-  const shadingAt = (col, row) => (cellKind(col, row) === null ? groundShading : CRISP_SHADING);
 
-  // Anti-moiré: the gaps between ground yarns show a mid-tone of the thread
-  // colors at the yarns' edge brightness instead of the background, so they
-  // read as shadowed gaps without a hard dark (or light) grid.
+  // Anti-moiré: the gaps between yarns show the yarns' color at their edge
+  // brightness instead of the background, so they read as shadowed gaps
+  // without a hard dark (or light) grid. The ground uses the mid-tone of its
+  // thread colors; letters and their shadow use their own color.
   if (antiMoire) {
-    ctx.fillStyle = midTone([warpColor1, warpColor2, weftColor1, weftColor2], ROUND_YARN.ambient);
+    const gaps = {
+      ground: midTone([warpColor1, warpColor2, weftColor1, weftColor2], ROUND_YARN.ambient),
+      text: midTone([textColor], ROUND_YARN.ambient),
+      shadow: midTone([textShadowColor], ROUND_YARN.ambient),
+    };
     for (let row = 0; row < threadCountH; row++) {
       for (let col = 0; col < threadCountW; col++) {
-        if (cellKind(col, row) === null) ctx.fillRect(offsetX + col * step, offsetY + row * step, step, step);
+        ctx.fillStyle = gaps[cellKind(col, row) ?? 'ground'];
+        ctx.fillRect(offsetX + col * step, offsetY + row * step, step, step);
       }
     }
   }
@@ -456,7 +461,6 @@ export function renderTextile(canvas, params, layout, scale = 1) {
         const x = offsetX + col * step;
         const y = offsetY + row * step;
         const warpIsOver = (row + col) % 2 === 0;
-        const shading = shadingAt(col, row);
         if ((pass === 0) !== warpIsOver) {
           drawThread(ctx, x, y, threadWidth, threadWidth + GAP, warpColor(col, row), true, warpIsOver, shading, gradients);
         }
