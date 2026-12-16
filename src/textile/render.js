@@ -9,7 +9,10 @@ const LINE_HEIGHT = 1.2; // text line height, in multiples of the font size
 const MIN_LEGIBLE_FONT = 8; // text font size in threads below which letters stop reading
 // Anti-moiré: one weave repeat (two threads) spans at least this many display px
 // at the narrowest display width, so downscaling cannot alias it into beats.
-const MIN_REPEAT_DISPLAY_PX = 8;
+// 6.5 is measured, not derived: with round-yarn shading the Open Graph card
+// stays at or under a moiré score of ~3.0 at every display width from 500 to
+// 1200 px down to 6 px threads (scripts/moire_check.py).
+const MIN_REPEAT_DISPLAY_PX = 6.5;
 const FRINGE_REFERENCE_WIDTH = 5; // thread width the fringe's wave and fray are drawn for
 
 const SHADOW_OFFSETS = {
@@ -59,19 +62,40 @@ function fontSpec(family, weight, size) {
 // ---------------------------------------------------------------------------
 // Layout
 
-// Everything about size and placement, computed once and shared by the preview,
-// the export and the controls.
-export function computeLayout(params) {
-  const { fringeLength, fringePosition, padding, sizePreset, antiMoire, minDisplayWidth } = params;
+function margins({ fringeLength, fringePosition, padding }) {
   const vertical = fringePosition === 'vertical';
   const fringeX = vertical ? 0 : fringeLength;
   const fringeY = vertical ? fringeLength : 0;
-  const marginX = 2 * (fringeX + padding);
-  const marginY = 2 * (fringeY + padding);
-  const minStep = (MIN_REPEAT_DISPLAY_PX / 2) / Math.max(1, minDisplayWidth); // per layout px of width
+  return { fringeX, fringeY, marginX: 2 * (fringeX + padding), marginY: 2 * (fringeY + padding) };
+}
 
-  let threadWidth = params.threadWidth;
-  let displaySafe = true;
+function presetSize({ sizePreset, targetWidth, targetHeight }) {
+  const preset = SIZE_PRESETS.find((p) => p.value === sizePreset);
+  return { width: preset?.width ?? targetWidth, height: preset?.height ?? targetHeight };
+}
+
+// The thinnest thread that keeps one weave repeat at least MIN_REPEAT_DISPLAY_PX
+// wide when the graphic is shown minDisplayWidth CSS px wide. null when no thread
+// width can: fit-to-threads with too many threads for that display width.
+export function safeThreadWidth(params) {
+  const { sizePreset, minDisplayWidth, threadCountW } = params;
+  const { marginX } = margins(params);
+  const minStep = MIN_REPEAT_DISPLAY_PX / 2 / Math.max(1, minDisplayWidth); // per layout px of width
+  const ceil = (v) => Math.ceil(v - 1e-9); // an exact step must not round up on float error
+  if (sizePreset === 'auto') {
+    // The width grows with the step: step ≥ minStep × (countW × step + marginX)
+    const room = 1 - minStep * threadCountW;
+    return room > 0 ? Math.max(1, ceil((minStep * marginX) / room) - GAP) : null;
+  }
+  return Math.max(1, ceil(minStep * presetSize(params).width) - GAP);
+}
+
+// Everything about size and placement, computed once and shared by the preview,
+// the export and the controls.
+export function computeLayout(params) {
+  const { sizePreset, antiMoire, minDisplayWidth, threadWidth } = params;
+  const { fringeX, fringeY, marginX, marginY } = margins(params);
+
   let threadCountW;
   let threadCountH;
   let width;
@@ -80,26 +104,18 @@ export function computeLayout(params) {
   if (sizePreset === 'auto') {
     threadCountW = params.threadCountW;
     threadCountH = params.threadCountH;
-    if (antiMoire) {
-      // The width grows with the step here: step ≥ minStep × (countW × step + marginX)
-      // has a solution only while the threads fit the display width at all.
-      const room = 1 - minStep * threadCountW;
-      if (room > 0) {
-        threadWidth = Math.max(threadWidth, Math.ceil((minStep * marginX) / room) - GAP);
-      } else {
-        displaySafe = false;
-      }
-    }
     width = threadCountW * (threadWidth + GAP) + marginX;
     height = threadCountH * (threadWidth + GAP) + marginY;
   } else {
-    const preset = SIZE_PRESETS.find((p) => p.value === sizePreset);
-    width = preset?.width ?? params.targetWidth;
-    height = preset?.height ?? params.targetHeight;
-    if (antiMoire) threadWidth = Math.max(threadWidth, Math.ceil(minStep * width) - GAP);
+    ({ width, height } = presetSize(params));
     threadCountW = Math.max(MIN_THREADS, Math.floor((width - marginX) / (threadWidth + GAP)));
     threadCountH = Math.max(MIN_THREADS, Math.floor((height - marginY) / (threadWidth + GAP)));
   }
+
+  // Anti-moiré reports whether the threads are display-safe; it never changes
+  // them, so the thread width shown is the one drawn.
+  const safe = antiMoire ? safeThreadWidth(params) : null;
+  const displaySafe = !antiMoire || (safe !== null && threadWidth >= safe);
 
   const step = threadWidth + GAP;
 
@@ -110,8 +126,9 @@ export function computeLayout(params) {
   return {
     width,
     height,
-    threadWidth, // effective: anti-moiré may widen the threads past params.threadWidth
-    displaySafe, // false when anti-moiré cannot reach the display-safe size (too many threads)
+    threadWidth,
+    safeThreadWidth: safe, // anti-moiré only: the thinnest display-safe thread, or null if none
+    displaySafe,
     repeatAtDisplay: antiMoire ? (2 * step * minDisplayWidth) / width : null, // CSS px
     step,
     threadCountW,
