@@ -17,28 +17,24 @@ npm run preview  # Preview production build
 
 ## Architecture
 
-The app is a single-component application:
-
-- **src/woven-textile.jsx** (~900 lines) - Contains all application logic:
-  - React state management for textile parameters
-  - Canvas 2D rendering engine for thread visualization
-  - Pattern generation algorithms (6 styles: simple, zigzag, diamond, afghan-border, tribal-stripe, kilim)
-  - Text rendering with bitmap-based color control
-  - Fringe rendering with seeded randomization
-  - Export (PNG/JSON) and import functionality
-
+- **src/woven-textile.jsx** - The UI: React state for the textile params, controls, preview, export/import, URL sync
+- **src/textile/render.js** - Pure layout and drawing:
+  - `computeLayout(params)` - canvas size, thread counts (derived from the size when a size preset is set), offsets, text sizing
+  - `renderTextile(canvas, params, layout, scale)` - draws into any canvas; the preview uses scale 1, PNG export uses the export scale
+  - `ensureFont(family, weight)` - loads Google Fonts; canvas does not wait for web fonts, so the UI redraws when this resolves
+  - Pattern generation (6 styles: simple, zigzag, diamond, afghan-border, tribal-stripe, kilim), text rasterized at one pixel per thread, seeded fringe
+- **src/textile/config.js** - Defaults, size presets, color themes (Civic OS, Classic), brand palette, font and option lists
+- **src/textile/urlState.js** - Encodes the params that differ from the defaults into the URL hash, and decodes them by default type
 - **src/App.jsx** - Simple wrapper that renders WovenTextile
 - **src/main.jsx** - React 19 entry point with StrictMode
 
 ## Key Implementation Details
 
-**Canvas Rendering**: Uses 2D context with shadow effects to create 3D thread appearance. Thread colors are determined by warp/weft intersection logic combined with pattern overlays.
+**Canvas Rendering**: 2D context with highlight/shade edges and drop shadows for a 3D thread look. Thread colors come from warp/weft intersection logic combined with pattern overlays. All coordinates are in layout px; the export scale only multiplies the backing store, so integer scales stay sharp.
 
-**Color Processing**: `adjustColor()` helper modifies hex colors for brightness variations in thread rendering.
+**Text Sizing**: `textScale` is a share of the weave height (the original rule, so saved designs reproduce); the weave width caps it, so long text shrinks rather than running off the cloth.
 
-**Font Loading**: Google Fonts are dynamically injected into the DOM head when font selection changes.
-
-**Export/Import**: PNG uses canvas.toBlob(), JSON stores all state parameters. Both use blob URLs for browser download.
+**Sharing**: Settings live in the URL hash (debounced `replaceState`; Safari throws past ~100 history calls in 10 s). JSON export/import holds the same params.
 
 ## Tech Stack
 

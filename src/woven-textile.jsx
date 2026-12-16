@@ -1,867 +1,509 @@
-import React, { useRef, useEffect, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_PARAMS,
+  EXPORT_SCALES,
+  FONT_OPTIONS,
+  PALETTE,
+  PATTERN_STYLE_OPTIONS,
+  SHADOW_DIRECTION_OPTIONS,
+  SIZE_PRESETS,
+  THEMES,
+  WEIGHT_OPTIONS,
+} from './textile/config';
+import { computeLayout, ensureFont, renderTextile } from './textile/render';
+import { decodeParams, encodeParams } from './textile/urlState';
+
+const inputClass =
+  'w-full px-2 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm';
+const labelClass = 'block text-sm font-medium text-gray-700 mb-1';
+const buttonClass =
+  'px-4 py-2 text-white font-medium rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 transition-colors';
+
+// '#abc', 'abc', '#aabbcc' or 'aabbcc' → '#AABBCC'; anything else → null
+function normalizeHex(text) {
+  const match = text.trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!match) return null;
+  const digits = match[1].length === 3 ? match[1].replace(/./g, '$&$&') : match[1];
+  return `#${digits.toUpperCase()}`;
+}
+
+function slugify(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.download = filename;
+  link.href = url;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function Slider({ label, value, min, max, step = 1, onChange, display, disabled = false }) {
+  const id = useId();
+  return (
+    <div>
+      <label htmlFor={id} className={labelClass}>{label}</label>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full disabled:opacity-50"
+      />
+      <span className="text-sm text-gray-500">{display ?? value}</span>
+    </div>
+  );
+}
+
+function ColorInput({ label, value, onChange }) {
+  const id = useId();
+  // Text being typed; null when the field shows the committed value
+  const [draft, setDraft] = useState(null);
+
+  const onText = (text) => {
+    setDraft(text);
+    const hex = normalizeHex(text);
+    if (hex) onChange(hex);
+  };
+
+  return (
+    <div>
+      <label htmlFor={id} className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
+      <div className="flex items-center gap-2">
+        <input
+          id={id}
+          type="color"
+          list="brand-palette"
+          value={value.toLowerCase()}
+          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          className="h-8 w-10 shrink-0 cursor-pointer rounded border border-gray-300 bg-white p-0.5"
+        />
+        <input
+          type="text"
+          aria-label={`${label} hex`}
+          value={draft ?? value}
+          onChange={(e) => onText(e.target.value)}
+          onBlur={() => setDraft(null)}
+          spellCheck={false}
+          maxLength={7}
+          className="w-full min-w-0 font-mono text-sm px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
+        />
+      </div>
+    </div>
+  );
+}
 
 const WovenTextile = () => {
   const canvasRef = useRef(null);
-  const [params, setParams] = useState({
-    threadCountW: 80,
-    threadCountH: 32,
-    threadWidth: 5,
-    patternRows: 3,
-    fringeLength: 20,
-    showPattern: true,
-    patternStyle: 'afghan-border', // 'simple', 'zigzag', 'diamond', 'afghan-border', 'tribal-stripe'
-    patternColor1: '#C9C84E', // primary pattern color
-    patternColor2: '#3A7859', // secondary pattern color
-    patternAccent: '#6BC4EA', // accent/edge color
-    text: 'Woven',
-    showText: true,
-    textScale: 0.65,
-    textFont: 'Poppins',
-    fringePosition: 'horizontal', // 'vertical' = top/bottom, 'horizontal' = left/right
-    // Color assignments - warp is vertical, weft is horizontal
-    warpColor1: '#3A7859', // green
-    warpColor2: '#515151', // gray
-    weftColor1: '#C9C84E', // yellow
-    weftColor2: '#6BC4EA', // blue
-    textColor: '#FFFFFF',  // text uses SAME color for both directions = solid text
-    textShadowColor: '#2C2C2C', // drop shadow color
-    textShadowDirection: 'br' // shadow direction: tl, t, tr, l, r, bl, b, br
-  });
+  const [params, setParams] = useState(() => ({
+    ...DEFAULT_PARAMS,
+    ...decodeParams(window.location.hash),
+  }));
+  const set = (patch) => setParams((prev) => ({ ...prev, ...patch }));
 
-  const colorOptions = [
-    { value: '#3A7859', label: 'Green' },
-    { value: '#C9C84E', label: 'Yellow' },
-    { value: '#515151', label: 'Gray' },
-    { value: '#6BC4EA', label: 'Blue' },
-    { value: '#FFFFFF', label: 'White' },
-    { value: '#2C2C2C', label: 'Charcoal' },
-    { value: '#8B4513', label: 'Brown' },
-    { value: '#DC143C', label: 'Crimson' }
-  ];
+  // Bumped when a web font finishes loading, so text is measured and drawn in
+  // the real face rather than the fallback.
+  const [fontEpoch, setFontEpoch] = useState(0);
+  const [fitPreview, setFitPreview] = useState(true);
+  const [previewWidth, setPreviewWidth] = useState(0); // on-screen px
+  const [linkCopied, setLinkCopied] = useState(false);
 
-  const fontOptions = [
-    { value: 'Arial', label: 'Arial' },
-    { value: 'Poppins', label: 'Poppins' },
-    { value: 'Roboto', label: 'Roboto' },
-    { value: 'Georgia', label: 'Georgia (Serif)' },
-    { value: 'Times New Roman', label: 'Times New Roman' },
-    { value: 'Courier New', label: 'Courier (Mono)' },
-    { value: 'Impact', label: 'Impact' },
-    { value: 'Trebuchet MS', label: 'Trebuchet' },
-    { value: 'Verdana', label: 'Verdana' },
-    { value: 'Comic Sans MS', label: 'Comic Sans' }
-  ];
-
-  // Load Google Fonts
-  React.useEffect(() => {
-    const link = document.createElement('link');
-    link.href = 'https://fonts.googleapis.com/css2?family=Poppins:wght@700&family=Roboto:wght@700&display=swap';
-    link.rel = 'stylesheet';
-    document.head.appendChild(link);
+  useEffect(() => {
+    let cancelled = false;
+    ensureFont(params.textFont, params.textWeight).then(() => {
+      if (!cancelled) setFontEpoch((n) => n + 1);
+    });
     return () => {
-      document.head.removeChild(link);
+      cancelled = true;
     };
+  }, [params.textFont, params.textWeight]);
+
+  // fontEpoch is a dependency on purpose: text metrics change when the font loads.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const layout = useMemo(() => computeLayout(params), [params, fontEpoch]);
+
+  useEffect(() => {
+    renderTextile(canvasRef.current, params, layout, 1);
+  }, [params, layout]);
+
+  // Keep the URL in step with the design, debounced: Safari throws after
+  // ~100 history calls in 10 seconds, which a slider drag can reach.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const hash = encodeParams(params);
+      if (hash !== window.location.hash) {
+        window.history.replaceState(null, '', hash || window.location.pathname + window.location.search);
+      }
+    }, 300);
+    return () => clearTimeout(id);
+  }, [params]);
+
+  // A link pasted into an open tab changes only the hash
+  useEffect(() => {
+    const onHashChange = () => setParams({ ...DEFAULT_PARAMS, ...decodeParams(window.location.hash) });
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // PNG Export function
-  const exportPNG = () => {
+  useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    
-    const link = document.createElement('a');
-    link.download = `woven-textile-${params.text || 'design'}.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
+    const observer = new ResizeObserver(() => setPreviewWidth(canvas.clientWidth));
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
+  const fileStem = `woven-textile-${slugify(params.text) || 'design'}`;
+  const exportWidth = Math.round(layout.width * params.exportScale);
+  const exportHeight = Math.round(layout.height * params.exportScale);
+  const isAutoSize = params.sizePreset === 'auto';
+  const previewZoom = previewWidth ? previewWidth / layout.width : 1;
+
+  const exportPNG = () => {
+    const canvas = document.createElement('canvas');
+    renderTextile(canvas, params, layout, params.exportScale);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        alert('This browser could not create an image that large. Try a smaller export scale.');
+        return;
+      }
+      download(blob, `${fileStem}-${canvas.width}x${canvas.height}.png`);
+    }, 'image/png');
   };
 
-  // JSON Export function
   const exportJSON = () => {
-    const json = JSON.stringify(params, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const link = document.createElement('a');
-    link.download = `woven-textile-${params.text || 'design'}.json`;
-    link.href = URL.createObjectURL(blob);
-    link.click();
-    URL.revokeObjectURL(link.href);
+    const blob = new Blob([JSON.stringify(params, null, 2)], { type: 'application/json' });
+    download(blob, `${fileStem}.json`);
   };
 
-  // JSON Import function
   const importJSON = (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
         const imported = JSON.parse(event.target.result);
-        setParams(prev => ({ ...prev, ...imported }));
-      } catch (err) {
+        const known = Object.fromEntries(Object.entries(imported).filter(([key]) => key in DEFAULT_PARAMS));
+        set(known);
+      } catch {
         alert('Invalid JSON file');
       }
     };
     reader.readAsText(file);
-    e.target.value = ''; // Reset input
+    e.target.value = '';
   };
 
-  const shadowDirectionOptions = [
-    { value: 'tl', label: '↖ Top-Left' },
-    { value: 't', label: '↑ Top' },
-    { value: 'tr', label: '↗ Top-Right' },
-    { value: 'l', label: '← Left' },
-    { value: 'r', label: '→ Right' },
-    { value: 'bl', label: '↙ Bottom-Left' },
-    { value: 'b', label: '↓ Bottom' },
-    { value: 'br', label: '↘ Bottom-Right' }
-  ];
-
-  const patternStyleOptions = [
-    { value: 'simple', label: 'Simple Border' },
-    { value: 'zigzag', label: 'Zigzag' },
-    { value: 'diamond', label: 'Diamond' },
-    { value: 'afghan-border', label: 'Afghan Border' },
-    { value: 'tribal-stripe', label: 'Tribal Stripe' },
-    { value: 'kilim', label: 'Kilim Motif' }
-  ];
-
-  const ColorSelect = ({ label, value, onChange }) => (
-    <div>
-      <label className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
-      <div className="flex items-center gap-2">
-        <div 
-          className="w-6 h-6 rounded border border-gray-300" 
-          style={{ backgroundColor: value }}
-        />
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="flex-1 text-sm px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
-        >
-          {colorOptions.map(opt => (
-            <option key={opt.value} value={opt.value}>{opt.label}</option>
-          ))}
-        </select>
-      </div>
-    </div>
-  );
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
-    
-    const { 
-      threadCountW, threadCountH, threadWidth, patternRows, fringeLength, 
-      showPattern, patternStyle, patternColor1, patternColor2, patternAccent,
-      text, showText, textScale, textFont, fringePosition,
-      warpColor1, warpColor2, weftColor1, weftColor2, textColor, textShadowColor, textShadowDirection
-    } = params;
-    
-    const gap = 2;
-    const step = threadWidth + gap;
-    const weaveWidth = threadCountW * step;
-    const weaveHeight = threadCountH * step;
-    
-    // Calculate canvas size based on fringe position
-    const isVerticalFringe = fringePosition === 'vertical';
-    if (isVerticalFringe) {
-      canvas.width = weaveWidth + 60;
-      canvas.height = weaveHeight + fringeLength * 2 + 40;
-    } else {
-      canvas.width = weaveWidth + fringeLength * 2 + 40;
-      canvas.height = weaveHeight + 60;
+  const copyLink = async () => {
+    const url = window.location.origin + window.location.pathname + window.location.search + encodeParams(params);
+    try {
+      await navigator.clipboard.writeText(url);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      window.prompt('Copy this link:', url);
     }
-    
-    const offsetX = isVerticalFringe ? 30 : fringeLength + 20;
-    const offsetY = isVerticalFringe ? fringeLength + 20 : 30;
+  };
 
-    // Background
-    ctx.fillStyle = '#f5f0e6';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const onSizePreset = (value) => {
+    const preset = SIZE_PRESETS.find((p) => p.value === value);
+    set(preset?.width ? { sizePreset: value, targetWidth: preset.width, targetHeight: preset.height } : { sizePreset: value });
+  };
 
-    // Adjust color brightness
-    function adjustColor(hex, amount) {
-      let r, g, b;
-      if (hex.startsWith('#')) {
-        const num = parseInt(hex.slice(1), 16);
-        r = (num >> 16) & 0xFF;
-        g = (num >> 8) & 0xFF;
-        b = num & 0xFF;
-      } else if (hex.startsWith('rgb')) {
-        const match = hex.match(/(\d+),\s*(\d+),\s*(\d+)/);
-        if (match) {
-          r = parseInt(match[1]);
-          g = parseInt(match[2]);
-          b = parseInt(match[3]);
-        } else {
-          return hex;
-        }
-      } else {
-        return hex;
-      }
-      r = Math.min(255, Math.max(0, r + amount));
-      g = Math.min(255, Math.max(0, g + amount));
-      b = Math.min(255, Math.max(0, b + amount));
-      return `rgb(${r},${g},${b})`;
-    }
-
-    // Helper to draw a single thread segment with 3D effect
-    const drawThread = (x, y, width, height, color, isVertical, isOver) => {
-      const lightColor = adjustColor(color, 30);
-      const darkColor = adjustColor(color, -40);
-      const shadowColor = 'rgba(0,0,0,0.25)';
-      
-      // Shadow if thread is "over"
-      if (isOver) {
-        ctx.fillStyle = shadowColor;
-        ctx.fillRect(x + 2, y + 2, width, height);
-      }
-      
-      // Main thread body
-      ctx.fillStyle = color;
-      ctx.fillRect(x, y, width, height);
-      
-      // Highlight (top/left edge)
-      ctx.fillStyle = lightColor;
-      if (isVertical) {
-        ctx.fillRect(x, y, 2, height);
-      } else {
-        ctx.fillRect(x, y, width, 2);
-      }
-      
-      // Shadow (bottom/right edge)
-      ctx.fillStyle = darkColor;
-      if (isVertical) {
-        ctx.fillRect(x + width - 2, y, 2, height);
-      } else {
-        ctx.fillRect(x, y + height - 2, width, 2);
-      }
-    };
-
-    // Generate text as a bitmap pattern (supports multiple lines)
-    // Returns { textBitmap, shadowBitmap } for separate color handling
-    function generateTextBitmaps(text, width, height) {
-      if (!text || !showText) return { textBitmap: null, shadowBitmap: null };
-      
-      // Split text into lines
-      const lines = text.split('\n').filter(line => line.length > 0);
-      if (lines.length === 0) return { textBitmap: null, shadowBitmap: null };
-      
-      // Calculate font size based on textScale parameter and number of lines
-      const totalTextHeight = height * textScale;
-      const lineHeight = totalTextHeight / lines.length;
-      let fontSize = Math.floor(lineHeight * 0.85);
-      
-      // Create temp canvas to measure text
-      const measureCanvas = document.createElement('canvas');
-      const measureCtx = measureCanvas.getContext('2d');
-      measureCtx.font = `bold ${fontSize}px "${textFont}", sans-serif`;
-      
-      // Check if any line is too wide, reduce font size if needed
-      let maxWidth = 0;
-      for (const line of lines) {
-        maxWidth = Math.max(maxWidth, measureCtx.measureText(line).width);
-      }
-      
-      while (maxWidth > width * 0.95 && fontSize > 8) {
-        fontSize -= 1;
-        measureCtx.font = `bold ${fontSize}px "${textFont}", sans-serif`;
-        maxWidth = 0;
-        for (const line of lines) {
-          maxWidth = Math.max(maxWidth, measureCtx.measureText(line).width);
-        }
-      }
-      
-      // Calculate starting Y position to center all lines vertically
-      const actualLineHeight = fontSize * 1.2;
-      const totalHeight = actualLineHeight * lines.length;
-      const startY = (height - totalHeight) / 2 + actualLineHeight / 2;
-      
-      // Calculate shadow offset based on direction
-      const shadowOffsets = {
-        'tl': [-1, -1], 't': [0, -1], 'tr': [1, -1],
-        'l': [-1, 0],                  'r': [1, 0],
-        'bl': [-1, 1],  'b': [0, 1],  'br': [1, 1]
-      };
-      const [shadowOffsetX, shadowOffsetY] = shadowOffsets[textShadowDirection] || [1, 1];
-      
-      // Create shadow bitmap (offset based on direction)
-      const shadowCanvas = document.createElement('canvas');
-      shadowCanvas.width = width;
-      shadowCanvas.height = height;
-      const shadowCtx = shadowCanvas.getContext('2d');
-      shadowCtx.fillStyle = 'white';
-      shadowCtx.fillRect(0, 0, width, height);
-      shadowCtx.fillStyle = 'black';
-      shadowCtx.textAlign = 'center';
-      shadowCtx.textBaseline = 'middle';
-      shadowCtx.font = `bold ${fontSize}px "${textFont}", sans-serif`;
-      
-      lines.forEach((line, index) => {
-        const y = startY + index * actualLineHeight;
-        shadowCtx.fillText(line, width / 2 + shadowOffsetX, y + shadowOffsetY);
-      });
-      
-      // Create main text bitmap
-      const textCanvas = document.createElement('canvas');
-      textCanvas.width = width;
-      textCanvas.height = height;
-      const textCtx = textCanvas.getContext('2d');
-      textCtx.fillStyle = 'white';
-      textCtx.fillRect(0, 0, width, height);
-      textCtx.fillStyle = 'black';
-      textCtx.textAlign = 'center';
-      textCtx.textBaseline = 'middle';
-      textCtx.font = `bold ${fontSize}px "${textFont}", sans-serif`;
-      
-      lines.forEach((line, index) => {
-        const y = startY + index * actualLineHeight;
-        textCtx.fillText(line, width / 2, y);
-      });
-      
-      // Convert to bitmaps
-      const shadowData = shadowCtx.getImageData(0, 0, width, height);
-      const textData = textCtx.getImageData(0, 0, width, height);
-      
-      const shadowBitmap = [];
-      const textBitmap = [];
-      
-      for (let y = 0; y < height; y++) {
-        const shadowRow = [];
-        const textRow = [];
-        for (let x = 0; x < width; x++) {
-          const idx = (y * width + x) * 4;
-          const shadowBrightness = (shadowData.data[idx] + shadowData.data[idx + 1] + shadowData.data[idx + 2]) / 3;
-          const textBrightness = (textData.data[idx] + textData.data[idx + 1] + textData.data[idx + 2]) / 3;
-          shadowRow.push(shadowBrightness < 128);
-          textRow.push(textBrightness < 128);
-        }
-        shadowBitmap.push(shadowRow);
-        textBitmap.push(textRow);
-      }
-      
-      return { textBitmap, shadowBitmap };
-    }
-
-    const { textBitmap, shadowBitmap } = generateTextBitmaps(text, threadCountW, threadCountH);
-
-    // Check if position is in text area (main text, not shadow)
-    const isTextArea = (col, row) => {
-      return textBitmap && textBitmap[row] && textBitmap[row][col];
-    };
-
-    // Check if position is in shadow area (shadow but NOT main text)
-    const isShadowArea = (col, row) => {
-      const inShadow = shadowBitmap && shadowBitmap[row] && shadowBitmap[row][col];
-      const inText = textBitmap && textBitmap[row] && textBitmap[row][col];
-      return inShadow && !inText;
-    };
-
-    // Determine warp (vertical) thread colors
-    const getWarpColor = (col, row) => {
-      // Text areas use the text color for BOTH directions (solid text)
-      if (isTextArea(col, row)) {
-        return textColor;
-      }
-      // Shadow areas use shadow color
-      if (isShadowArea(col, row)) {
-        return textShadowColor;
-      }
-      return col % 2 === 0 ? warpColor1 : warpColor2;
-    };
-
-    // Determine weft (horizontal) thread colors with pattern bands
-    const getWeftColor = (row, col) => {
-      // Text areas use the text color for BOTH directions (solid text)
-      if (isTextArea(col, row)) {
-        return textColor;
-      }
-      // Shadow areas use shadow color
-      if (isShadowArea(col, row)) {
-        return textShadowColor;
-      }
-      
-      if (showPattern && (row < patternRows || row >= threadCountH - patternRows)) {
-        // Pattern rows at top and bottom
-        const isTopPattern = row < patternRows;
-        const patternIndex = isTopPattern ? row : (threadCountH - 1 - row);
-        
-        // Get pattern color based on style
-        return getPatternColor(col, patternIndex, threadCountW);
-      } else {
-        // Main body - alternating
-        return row % 2 === 0 ? weftColor1 : weftColor2;
-      }
-    };
-
-    // Pattern color function - different styles
-    const getPatternColor = (col, patternIndex, width) => {
-      switch (patternStyle) {
-        case 'simple': {
-          // Simple blocks
-          const blockSize = 3;
-          const block = Math.floor(col / blockSize);
-          const inBlock = (block + patternIndex) % 2 === 0;
-          if (patternIndex === 0) return patternAccent;
-          return inBlock ? patternColor1 : patternColor2;
-        }
-        
-        case 'zigzag': {
-          // Zigzag/chevron pattern
-          const zigWidth = 4;
-          const pos = col % (zigWidth * 2);
-          const rising = pos < zigWidth;
-          const zigPos = rising ? pos : (zigWidth * 2 - pos - 1);
-          const threshold = patternIndex % zigWidth;
-          if (patternIndex === 0) return patternAccent;
-          return zigPos <= threshold ? patternColor1 : patternColor2;
-        }
-        
-        case 'diamond': {
-          // Diamond/lozenge pattern
-          const diamondSize = 6;
-          const cx = col % diamondSize;
-          const cy = patternIndex % diamondSize;
-          const distFromCenter = Math.abs(cx - diamondSize/2) + Math.abs(cy - diamondSize/2);
-          if (patternIndex === 0) return patternAccent;
-          return distFromCenter < diamondSize/2 ? patternColor1 : patternColor2;
-        }
-        
-        case 'afghan-border': {
-          // Traditional Afghan-style border with multiple decorative rows
-          if (patternIndex === 0) {
-            // Outer edge - solid accent
-            return patternAccent;
-          } else if (patternIndex === 1) {
-            // Second row - alternating small blocks
-            return col % 2 === 0 ? patternColor1 : patternColor2;
-          } else if (patternIndex === 2) {
-            // Third row - solid secondary
-            return patternColor2;
-          } else {
-            // Inner rows - triangular/stepped motif
-            const stepWidth = 4;
-            const pos = col % (stepWidth * 2);
-            const mirror = pos >= stepWidth ? (stepWidth * 2 - 1 - pos) : pos;
-            const rowInPattern = patternIndex - 3;
-            if (mirror <= rowInPattern % stepWidth) {
-              return patternColor1;
-            }
-            return patternColor2;
-          }
-        }
-        
-        case 'tribal-stripe': {
-          // Bold tribal stripes with accent details
-          const stripeWidth = 5;
-          const stripePos = col % stripeWidth;
-          if (patternIndex === 0) return patternAccent;
-          if (patternIndex % 2 === 1) {
-            // Odd rows: striped
-            return stripePos < 2 ? patternColor1 : patternColor2;
-          } else {
-            // Even rows: inverse striped
-            return stripePos >= 3 ? patternColor1 : patternColor2;
-          }
-        }
-        
-        case 'kilim': {
-          // Kilim-inspired hooked/geometric motif
-          const motifWidth = 8;
-          const mx = col % motifWidth;
-          const my = patternIndex % 4;
-          
-          if (patternIndex === 0) return patternAccent;
-          
-          // Create hook/geometric shape
-          const inHook = (
-            (my === 0 && mx >= 2 && mx <= 5) ||
-            (my === 1 && (mx === 2 || mx === 5)) ||
-            (my === 2 && (mx === 1 || mx === 2 || mx === 5 || mx === 6)) ||
-            (my === 3 && (mx === 0 || mx === 1 || mx === 6 || mx === 7))
-          );
-          return inHook ? patternColor1 : patternColor2;
-        }
-        
-        default:
-          return patternColor1;
-      }
-    };
-
-    // Draw the weave - we need to draw in correct order for overlaps
-    // First pass: draw all "under" segments
-    // Second pass: draw all "over" segments
-    
-    for (let pass = 0; pass < 2; pass++) {
-      for (let row = 0; row < threadCountH; row++) {
-        for (let col = 0; col < threadCountW; col++) {
-          const x = offsetX + col * step;
-          const y = offsetY + row * step;
-          
-          // Basic plain weave: alternate over/under
-          // At intersection (row, col): if (row + col) % 2 === 0, warp is over
-          const warpIsOver = (row + col) % 2 === 0;
-          
-          const warpColor = getWarpColor(col, row);
-          const weftColor = getWeftColor(row, col);
-          
-          // Draw warp (vertical) segment at this intersection
-          if ((pass === 0 && !warpIsOver) || (pass === 1 && warpIsOver)) {
-            drawThread(
-              x, y,
-              threadWidth, threadWidth + gap,
-              warpColor,
-              true,
-              warpIsOver
-            );
-          }
-          
-          // Draw weft (horizontal) segment at this intersection
-          if ((pass === 0 && warpIsOver) || (pass === 1 && !warpIsOver)) {
-            drawThread(
-              x, y,
-              threadWidth + gap, threadWidth,
-              weftColor,
-              false,
-              !warpIsOver
-            );
-          }
-        }
-      }
-    }
-
-    // Draw fringe helper
-    function drawFringe(ctx, startX, startY, dirX, dirY, length, color, seed) {
-      // Seeded random for consistent fringe
-      const random = (s) => {
-        const x = Math.sin(s * 9999) * 10000;
-        return x - Math.floor(x);
-      };
-      
-      const threadLen = length * (0.6 + random(seed) * 0.4);
-      const waviness = 3 + random(seed + 1) * 4;
-      const waves = 2 + Math.floor(random(seed + 2) * 3);
-      
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2, threadWidth * 0.4);
-      ctx.lineCap = 'round';
-      
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      
-      // Draw wavy line for fringe
-      for (let t = 0; t <= 1; t += 0.05) {
-        const dist = threadLen * t;
-        const wave = Math.sin(t * Math.PI * waves + seed) * waviness * t;
-        
-        // Apply wave perpendicular to direction
-        const px = startX + dirX * dist + (-dirY) * wave;
-        const py = startY + dirY * dist + dirX * wave;
-        ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-      
-      // Add slight fray at end
-      const endX = startX + dirX * threadLen + (-dirY) * Math.sin(Math.PI * waves + seed) * waviness;
-      const endY = startY + dirY * threadLen + dirX * Math.sin(Math.PI * waves + seed) * waviness;
-      
-      ctx.lineWidth = 1;
-      for (let i = 0; i < 3; i++) {
-        const frayAngle = (random(seed + 10 + i) - 0.5) * Math.PI * 0.5;
-        const frayLen = 5 + random(seed + 20 + i) * 8;
-        ctx.beginPath();
-        ctx.moveTo(endX, endY);
-        ctx.lineTo(
-          endX + (dirX * Math.cos(frayAngle) - dirY * Math.sin(frayAngle)) * frayLen,
-          endY + (dirY * Math.cos(frayAngle) + dirX * Math.sin(frayAngle)) * frayLen
-        );
-        ctx.stroke();
-      }
-    }
-
-    if (isVerticalFringe) {
-      // Draw fringe at top (warp threads extending up)
-      for (let col = 0; col < threadCountW; col++) {
-        const x = offsetX + col * step + threadWidth / 2;
-        const baseY = offsetY;
-        const fringeColor = col % 2 === 0 ? warpColor1 : warpColor2;
-        drawFringe(ctx, x, baseY, 0, -1, fringeLength, fringeColor, col);
-      }
-
-      // Draw fringe at bottom (warp threads extending down)
-      for (let col = 0; col < threadCountW; col++) {
-        const x = offsetX + col * step + threadWidth / 2;
-        const baseY = offsetY + weaveHeight;
-        const fringeColor = col % 2 === 0 ? warpColor1 : warpColor2;
-        drawFringe(ctx, x, baseY, 0, 1, fringeLength, fringeColor, col + threadCountW);
-      }
-    } else {
-      // Draw fringe at left (weft threads extending left)
-      for (let row = 0; row < threadCountH; row++) {
-        const baseX = offsetX;
-        const y = offsetY + row * step + threadWidth / 2;
-        const fringeColor = row % 2 === 0 ? weftColor1 : weftColor2;
-        drawFringe(ctx, baseX, y, -1, 0, fringeLength, fringeColor, row);
-      }
-
-      // Draw fringe at right (weft threads extending right)
-      for (let row = 0; row < threadCountH; row++) {
-        const baseX = offsetX + weaveWidth;
-        const y = offsetY + row * step + threadWidth / 2;
-        const fringeColor = row % 2 === 0 ? weftColor1 : weftColor2;
-        drawFringe(ctx, baseX, y, 1, 0, fringeLength, fringeColor, row + threadCountH);
-      }
-    }
-
-  }, [params]);
+  const textInfo = layout.text;
 
   return (
     <div className="min-h-screen bg-gray-100 p-4">
+      <datalist id="brand-palette">
+        {PALETTE.map((c) => (
+          <option key={c.value} value={c.value.toLowerCase()} label={c.label} />
+        ))}
+      </datalist>
+
       <div className="max-w-5xl mx-auto">
         <h1 className="text-2xl font-bold text-gray-800 mb-4">Woven Textile Simulator</h1>
-        
+
         <div className="bg-white rounded-lg shadow p-4 mb-4">
-          {/* Dimensions and basic controls */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Width (threads)
-              </label>
-              <input
-                type="range"
-                min="16"
-                max="160"
-                value={params.threadCountW}
-                onChange={(e) => setParams({...params, threadCountW: parseInt(e.target.value)})}
-                className="w-full"
-              />
-              <span className="text-sm text-gray-500">{params.threadCountW}</span>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Height (threads)
-              </label>
-              <input
-                type="range"
-                min="16"
-                max="80"
-                value={params.threadCountH}
-                onChange={(e) => setParams({...params, threadCountH: parseInt(e.target.value)})}
-                className="w-full"
-              />
-              <span className="text-sm text-gray-500">{params.threadCountH}</span>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Thread Width
-              </label>
-              <input
-                type="range"
-                min="4"
-                max="16"
-                value={params.threadWidth}
-                onChange={(e) => setParams({...params, threadWidth: parseInt(e.target.value)})}
-                className="w-full"
-              />
-              <span className="text-sm text-gray-500">{params.threadWidth}px</span>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Pattern Rows
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="8"
-                value={params.patternRows}
-                onChange={(e) => setParams({...params, patternRows: parseInt(e.target.value)})}
-                className="w-full"
-              />
-              <span className="text-sm text-gray-500">{params.patternRows}</span>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Fringe Length
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="80"
-                value={params.fringeLength}
-                onChange={(e) => setParams({...params, fringeLength: parseInt(e.target.value)})}
-                className="w-full"
-              />
-              <span className="text-sm text-gray-500">{params.fringeLength}px</span>
-            </div>
-          </div>
-          
-          {/* Text and toggles */}
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4 mb-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Woven Text
-              </label>
-              <textarea
-                value={params.text}
-                onChange={(e) => setParams({...params, text: e.target.value})}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
-                placeholder="Enter text... (use Enter for new lines)"
-                rows={2}
-              />
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Text Scale
-              </label>
-              <input
-                type="range"
-                min="20"
-                max="100"
-                value={params.textScale * 100}
-                onChange={(e) => setParams({...params, textScale: parseInt(e.target.value) / 100})}
-                className="w-full"
-              />
-              <span className="text-sm text-gray-500">{Math.round(params.textScale * 100)}%</span>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Font
-              </label>
+          {/* Canvas */}
+          <h3 className="text-sm font-semibold text-gray-700 mb-3">Canvas</h3>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+            <div className="col-span-2">
+              <label htmlFor="size-preset" className={labelClass}>Size</label>
               <select
-                value={params.textFont}
-                onChange={(e) => setParams({...params, textFont: e.target.value})}
-                className="w-full px-2 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                id="size-preset"
+                value={params.sizePreset}
+                onChange={(e) => onSizePreset(e.target.value)}
+                className={inputClass}
               >
-                {fontOptions.map(opt => (
+                {SIZE_PRESETS.map((opt) => (
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </select>
+              {params.sizePreset === 'custom' && (
+                <div className="flex items-center gap-2 mt-2">
+                  <input
+                    type="number"
+                    aria-label="Width in pixels"
+                    min={100}
+                    max={8000}
+                    value={params.targetWidth}
+                    onChange={(e) => set({ targetWidth: Math.max(1, Number(e.target.value) || 0) })}
+                    className={inputClass}
+                  />
+                  <span className="text-gray-500">×</span>
+                  <input
+                    type="number"
+                    aria-label="Height in pixels"
+                    min={100}
+                    max={8000}
+                    value={params.targetHeight}
+                    onChange={(e) => set({ targetHeight: Math.max(1, Number(e.target.value) || 0) })}
+                    className={inputClass}
+                  />
+                  <span className="text-sm text-gray-500">px</span>
+                </div>
+              )}
+              {layout.overflows && (
+                <p className="text-xs text-red-600 mt-1">
+                  Too small for this padding and fringe: the weave runs past the edges.
+                </p>
+              )}
             </div>
-            
-            <div className="flex items-end pb-2">
-              <label className="flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={params.showText}
-                  onChange={(e) => setParams({...params, showText: e.target.checked})}
-                  className="mr-2 h-4 w-4"
-                />
-                <span className="text-sm font-medium text-gray-700">Show Text</span>
-              </label>
-            </div>
-            
-            <div className="flex items-end pb-2">
-              <label className="flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={params.showPattern}
-                  onChange={(e) => setParams({...params, showPattern: e.target.checked})}
-                  className="mr-2 h-4 w-4"
-                />
-                <span className="text-sm font-medium text-gray-700">Edge Pattern</span>
-              </label>
-            </div>
-            
+            <Slider
+              label="Padding"
+              min={0}
+              max={160}
+              value={params.padding}
+              onChange={(v) => set({ padding: v })}
+              display={`${params.padding}px`}
+            />
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Pattern Style
-              </label>
-              <select
-                value={params.patternStyle}
-                onChange={(e) => setParams({...params, patternStyle: e.target.value})}
-                className="w-full px-2 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                disabled={!params.showPattern}
-              >
-                {patternStyleOptions.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Fringe Position
-              </label>
-              <select
-                value={params.fringePosition}
-                onChange={(e) => setParams({...params, fringePosition: e.target.value})}
-                className="w-full px-2 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="vertical">Top / Bottom</option>
-                <option value="horizontal">Left / Right</option>
-              </select>
+              <label htmlFor="background" className={labelClass}>Background</label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="background"
+                  type="color"
+                  list="brand-palette"
+                  value={params.backgroundColor.toLowerCase()}
+                  onChange={(e) => set({ backgroundColor: e.target.value.toUpperCase() })}
+                  disabled={params.transparentBackground}
+                  className="h-8 w-10 shrink-0 cursor-pointer rounded border border-gray-300 bg-white p-0.5 disabled:opacity-40"
+                />
+                <label className="flex items-center cursor-pointer text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={params.transparentBackground}
+                    onChange={(e) => set({ transparentBackground: e.target.checked })}
+                    className="mr-2 h-4 w-4"
+                  />
+                  Transparent
+                </label>
+              </div>
             </div>
           </div>
-          
-          {/* Color controls */}
+
+          {/* Weave */}
           <div className="border-t pt-4">
-            <h3 className="text-sm font-semibold text-gray-700 mb-3">Thread Colors</h3>
+            <h3 className="text-sm font-semibold text-gray-700 mb-3">Weave</h3>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
+              <Slider
+                label="Width (threads)"
+                min={16}
+                max={160}
+                value={layout.threadCountW}
+                onChange={(v) => set({ threadCountW: v })}
+                disabled={!isAutoSize}
+                display={isAutoSize ? layout.threadCountW : `${layout.threadCountW} (from size)`}
+              />
+              <Slider
+                label="Height (threads)"
+                min={16}
+                max={80}
+                value={layout.threadCountH}
+                onChange={(v) => set({ threadCountH: v })}
+                disabled={!isAutoSize}
+                display={isAutoSize ? layout.threadCountH : `${layout.threadCountH} (from size)`}
+              />
+              <Slider
+                label="Thread Width"
+                min={4}
+                max={16}
+                value={params.threadWidth}
+                onChange={(v) => set({ threadWidth: v })}
+                display={`${params.threadWidth}px`}
+              />
+              <Slider
+                label="Pattern Rows"
+                min={0}
+                max={8}
+                value={params.patternRows}
+                onChange={(v) => set({ patternRows: v })}
+              />
+              <Slider
+                label="Fringe Length"
+                min={0}
+                max={80}
+                value={params.fringeLength}
+                onChange={(v) => set({ fringeLength: v })}
+                display={`${params.fringeLength}px`}
+              />
+            </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
-              <ColorSelect 
-                label="Warp 1 (vertical)" 
-                value={params.warpColor1} 
-                onChange={(v) => setParams({...params, warpColor1: v})}
-              />
-              <ColorSelect 
-                label="Warp 2 (vertical)" 
-                value={params.warpColor2} 
-                onChange={(v) => setParams({...params, warpColor2: v})}
-              />
-              <ColorSelect 
-                label="Weft 1 (horizontal)" 
-                value={params.weftColor1} 
-                onChange={(v) => setParams({...params, weftColor1: v})}
-              />
-              <ColorSelect 
-                label="Weft 2 (horizontal)" 
-                value={params.weftColor2} 
-                onChange={(v) => setParams({...params, weftColor2: v})}
-              />
+              <div className="flex items-end pb-2">
+                <label className="flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={params.showPattern}
+                    onChange={(e) => set({ showPattern: e.target.checked })}
+                    className="mr-2 h-4 w-4"
+                  />
+                  <span className="text-sm font-medium text-gray-700">Edge Pattern</span>
+                </label>
+              </div>
+              <div>
+                <label htmlFor="pattern-style" className={labelClass}>Pattern Style</label>
+                <select
+                  id="pattern-style"
+                  value={params.patternStyle}
+                  onChange={(e) => set({ patternStyle: e.target.value })}
+                  className={inputClass}
+                  disabled={!params.showPattern}
+                >
+                  {PATTERN_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="fringe-position" className={labelClass}>Fringe Position</label>
+                <select
+                  id="fringe-position"
+                  value={params.fringePosition}
+                  onChange={(e) => set({ fringePosition: e.target.value })}
+                  className={inputClass}
+                >
+                  <option value="vertical">Top / Bottom</option>
+                  <option value="horizontal">Left / Right</option>
+                </select>
+              </div>
             </div>
-            
-            <h3 className="text-sm font-semibold text-gray-700 mb-3">Pattern Colors</h3>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-4">
-              <ColorSelect 
-                label="Pattern Primary" 
-                value={params.patternColor1} 
-                onChange={(v) => setParams({...params, patternColor1: v})}
-              />
-              <ColorSelect 
-                label="Pattern Secondary" 
-                value={params.patternColor2} 
-                onChange={(v) => setParams({...params, patternColor2: v})}
-              />
-              <ColorSelect 
-                label="Pattern Accent" 
-                value={params.patternAccent} 
-                onChange={(v) => setParams({...params, patternAccent: v})}
-              />
-            </div>
-            
-            <h3 className="text-sm font-semibold text-gray-700 mb-3">Text Colors</h3>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-              <ColorSelect 
-                label="Text Color" 
-                value={params.textColor} 
-                onChange={(v) => setParams({...params, textColor: v})}
-              />
-              <ColorSelect 
-                label="Text Shadow" 
-                value={params.textShadowColor} 
-                onChange={(v) => setParams({...params, textShadowColor: v})}
+          </div>
+
+          {/* Text */}
+          <div className="border-t pt-4">
+            <h3 className="text-sm font-semibold text-gray-700 mb-3">Text</h3>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
+              <div className="col-span-2">
+                <label htmlFor="woven-text" className={labelClass}>Woven Text</label>
+                <textarea
+                  id="woven-text"
+                  value={params.text}
+                  onChange={(e) => set({ text: e.target.value })}
+                  className={inputClass}
+                  placeholder="Enter text... (use Enter for new lines)"
+                  rows={2}
+                />
+                <label className="flex items-center cursor-pointer mt-1">
+                  <input
+                    type="checkbox"
+                    checked={params.showText}
+                    onChange={(e) => set({ showText: e.target.checked })}
+                    className="mr-2 h-4 w-4"
+                  />
+                  <span className="text-sm text-gray-700">Show Text</span>
+                </label>
+              </div>
+              <Slider
+                label="Text Size"
+                min={20}
+                max={100}
+                value={Math.round(params.textScale * 100)}
+                onChange={(v) => set({ textScale: v / 100 })}
+                display={`${Math.round(params.textScale * 100)}% of height`}
               />
               <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Shadow Direction</label>
+                <label htmlFor="font" className={labelClass}>Font</label>
                 <select
-                  value={params.textShadowDirection}
-                  onChange={(e) => setParams({...params, textShadowDirection: e.target.value})}
-                  className="w-full text-sm px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  id="font"
+                  value={params.textFont}
+                  onChange={(e) => set({ textFont: e.target.value })}
+                  className={inputClass}
                 >
-                  {shadowDirectionOptions.map(opt => (
+                  {FONT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="weight" className={labelClass}>Weight</label>
+                <select
+                  id="weight"
+                  value={params.textWeight}
+                  onChange={(e) => set({ textWeight: Number(e.target.value) })}
+                  className={inputClass}
+                >
+                  {WEIGHT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {textInfo && (
+              <p className={`text-xs mb-4 ${textInfo.tooSmall ? 'text-red-600' : 'text-gray-500'}`}>
+                Letters are {Math.round(textInfo.fontSize)} threads tall, limited by the {textInfo.boundBy}.
+                {textInfo.tooSmall &&
+                  ' Too small to read: shorten the text, split it over lines, or add threads (a larger size or thinner threads).'}
+              </p>
+            )}
+          </div>
+
+          {/* Colors */}
+          <div className="border-t pt-4">
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <h3 className="text-sm font-semibold text-gray-700 mr-2">Colors</h3>
+              {THEMES.map((theme) => (
+                <button
+                  key={theme.value}
+                  type="button"
+                  onClick={() => set(theme.params)}
+                  className="text-xs px-3 py-1 rounded-full border border-gray-300 text-gray-700 hover:bg-gray-100"
+                >
+                  {theme.label} theme
+                </button>
+              ))}
+            </div>
+            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Threads</h4>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+              <ColorInput label="Warp 1 (vertical)" value={params.warpColor1} onChange={(v) => set({ warpColor1: v })} />
+              <ColorInput label="Warp 2 (vertical)" value={params.warpColor2} onChange={(v) => set({ warpColor2: v })} />
+              <ColorInput label="Weft 1 (horizontal)" value={params.weftColor1} onChange={(v) => set({ weftColor1: v })} />
+              <ColorInput label="Weft 2 (horizontal)" value={params.weftColor2} onChange={(v) => set({ weftColor2: v })} />
+            </div>
+            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Pattern</h4>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+              <ColorInput label="Pattern Primary" value={params.patternColor1} onChange={(v) => set({ patternColor1: v })} />
+              <ColorInput label="Pattern Secondary" value={params.patternColor2} onChange={(v) => set({ patternColor2: v })} />
+              <ColorInput label="Pattern Accent" value={params.patternAccent} onChange={(v) => set({ patternAccent: v })} />
+            </div>
+            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Text</h4>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <ColorInput label="Text Color" value={params.textColor} onChange={(v) => set({ textColor: v })} />
+              <ColorInput label="Text Shadow" value={params.textShadowColor} onChange={(v) => set({ textShadowColor: v })} />
+              <div>
+                <label htmlFor="shadow-direction" className="block text-xs font-medium text-gray-600 mb-1">
+                  Shadow Direction
+                </label>
+                <select
+                  id="shadow-direction"
+                  value={params.textShadowDirection}
+                  onChange={(e) => set({ textShadowDirection: e.target.value })}
+                  className="w-full text-sm px-2 py-1.5 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
+                >
+                  {SHADOW_DIRECTION_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </select>
@@ -870,39 +512,65 @@ const WovenTextile = () => {
           </div>
         </div>
 
-        <div className="bg-white rounded-lg shadow p-4 flex flex-col items-center gap-4 overflow-auto">
-          <canvas 
-            ref={canvasRef} 
-            className="border border-gray-200"
-          />
-          <div className="flex flex-wrap gap-2 justify-center">
-            <button
-              onClick={exportPNG}
-              className="px-4 py-2 bg-blue-600 text-white font-medium rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors"
-            >
-              Export PNG
-            </button>
-            <button
-              onClick={exportJSON}
-              className="px-4 py-2 bg-green-600 text-white font-medium rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 transition-colors"
-            >
-              Export JSON
-            </button>
-            <label className="px-4 py-2 bg-gray-600 text-white font-medium rounded-md hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2 transition-colors cursor-pointer">
-              Import JSON
+        <div className="bg-white rounded-lg shadow p-4 flex flex-col items-center gap-4">
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
+            <span>
+              {layout.width} × {layout.height} px
+              {fitPreview && previewZoom < 0.999 && ` · preview at ${Math.round(previewZoom * 100)}%`}
+            </span>
+            <label className="flex items-center cursor-pointer">
               <input
-                type="file"
-                accept=".json"
-                onChange={importJSON}
-                className="hidden"
+                type="checkbox"
+                checked={fitPreview}
+                onChange={(e) => setFitPreview(e.target.checked)}
+                className="mr-2 h-4 w-4"
               />
+              Fit preview to window
             </label>
           </div>
+          <div className={`w-full flex ${fitPreview ? 'justify-center' : 'overflow-auto'}`}>
+            <canvas
+              ref={canvasRef}
+              className="border border-gray-200 shrink-0"
+              style={{
+                ...(fitPreview ? { maxWidth: '100%', maxHeight: '70vh', width: 'auto', height: 'auto' } : {}),
+                backgroundImage: 'repeating-conic-gradient(#e5e7eb 0% 25%, #ffffff 0% 50%)',
+                backgroundSize: '16px 16px',
+              }}
+            />
+          </div>
+          <div className="flex flex-wrap gap-2 justify-center items-center">
+            <label htmlFor="export-scale" className="text-sm text-gray-700">Export scale</label>
+            <select
+              id="export-scale"
+              value={params.exportScale}
+              onChange={(e) => set({ exportScale: Number(e.target.value) })}
+              className="px-2 py-2 border border-gray-300 rounded-md text-sm"
+            >
+              {EXPORT_SCALES.map((s) => (
+                <option key={s} value={s}>{s}×</option>
+              ))}
+            </select>
+            <button onClick={exportPNG} className={`${buttonClass} bg-blue-600 hover:bg-blue-700 focus:ring-blue-500`}>
+              Export PNG ({exportWidth} × {exportHeight})
+            </button>
+            <button onClick={exportJSON} className={`${buttonClass} bg-green-600 hover:bg-green-700 focus:ring-green-500`}>
+              Export JSON
+            </button>
+            <label className={`${buttonClass} bg-gray-600 hover:bg-gray-700 focus-within:ring-2 focus-within:ring-gray-500 cursor-pointer`}>
+              Import JSON
+              <input type="file" accept=".json" onChange={importJSON} className="sr-only" />
+            </label>
+            <button onClick={copyLink} className={`${buttonClass} bg-gray-800 hover:bg-gray-900 focus:ring-gray-700`}>
+              {linkCopied ? 'Link copied' : 'Copy link'}
+            </button>
+          </div>
         </div>
-        
+
         <p className="mt-4 text-sm text-gray-500">
           Text appears solid because both warp and weft use the same text color in text areas.
           Warp threads run vertically, weft threads run horizontally. Fringe extends from whichever thread direction you choose.
+          The design is saved in the page address, so the link reproduces it.
         </p>
       </div>
     </div>
