@@ -257,35 +257,79 @@ function hexToRgb(hex) {
   return [(num >> 16) & 0xff, (num >> 8) & 0xff, num & 0xff];
 }
 
-// The average of the given colors, as a canvas color string.
-function midTone(colors) {
+const rgb = ([r, g, b], f = 1) => {
+  const c = (v) => Math.min(255, Math.max(0, Math.round(v * f)));
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+};
+
+// The average of the given colors, scaled by f.
+function midTone(colors, f = 1) {
   const rgbs = colors.map(hexToRgb);
-  const avg = (i) => Math.round(rgbs.reduce((sum, rgb) => sum + rgb[i], 0) / rgbs.length);
-  return `rgb(${avg(0)},${avg(1)},${avg(2)})`;
+  const avg = (i) => rgbs.reduce((sum, c) => sum + c[i], 0) / rgbs.length;
+  return rgb([avg(0), avg(1), avg(2)], f);
 }
 
-// Edge shading for a thread. CRISP is the original look, kept for text and
-// every design without anti-moiré. Soft shading is the anti-moiré ground: bands
-// that scale with the thread and lower contrast, so no fixed 1–2 px detail is
-// left to alias when the graphic is shown small.
+// Original edge shading: fixed 2 px bands. Used for text, and for everything
+// in designs without anti-moiré, so those render exactly as before.
 const CRISP_SHADING = { band: 2, highlight: 30, shade: -40, shadowOffset: 2, shadowAlpha: 0.25 };
 
-function softShading(threadWidth) {
-  return {
-    band: Math.max(1, Math.round(threadWidth * 0.2)),
-    highlight: 16,
-    shade: -20,
-    shadowOffset: Math.max(1, Math.round(threadWidth * 0.25)),
-    shadowAlpha: 0.12,
-  };
+// Anti-moiré ground: each thread is shaded as a round yarn, lit from the top
+// left (Lambert: brightness ∝ the surface normal · the light). Brightness is near
+// flat over the crown and rolls off steeply toward the edges, into the darker
+// gaps between yarns. It is drawn as a gradient in layout px, so a larger export
+// scale renders a finer curve instead of enlarging fixed bands, and it has no
+// hard steps left to alias when the graphic is shown small.
+const ROUND_YARN = {
+  light: [-0.37, 0.93], // across the yarn, toward the viewer: from the top or left
+  ambient: 0.55, // brightness at the edge facing away from the light; also the gap
+  diffuse: 0.5,
+  stops: 13,
+  shadowAlpha: 0.12,
+};
+
+function roundShading(threadWidth) {
+  return { round: true, shadowOffset: Math.max(1, Math.round(threadWidth * 0.25)), shadowAlpha: ROUND_YARN.shadowAlpha };
 }
 
-function drawThread(ctx, x, y, width, height, color, isVertical, isOver, shading) {
-  const { band, highlight, shade, shadowOffset, shadowAlpha } = shading;
-  if (isOver) {
-    ctx.fillStyle = `rgba(0,0,0,${shadowAlpha})`;
-    ctx.fillRect(x + shadowOffset, y + shadowOffset, width, height);
+// Brightness factor at u ∈ [-1, 1] across the yarn (-1 is the top or left edge).
+function yarnBrightness(u) {
+  const [lx, lz] = ROUND_YARN.light;
+  const nz = Math.sqrt(Math.max(0, 1 - u * u));
+  return ROUND_YARN.ambient + ROUND_YARN.diffuse * Math.max(0, u * lx + nz * lz);
+}
+
+// One gradient per color, direction and size, drawn at the origin and
+// translated into place, so a render builds a handful rather than one per segment.
+function yarnGradient(ctx, cache, color, isVertical, width, height) {
+  const key = `${color}|${isVertical}|${width}|${height}`;
+  let gradient = cache.get(key);
+  if (!gradient) {
+    const base = hexToRgb(color);
+    gradient = isVertical ? ctx.createLinearGradient(0, 0, width, 0) : ctx.createLinearGradient(0, 0, 0, height);
+    for (let i = 0; i < ROUND_YARN.stops; i++) {
+      const t = i / (ROUND_YARN.stops - 1);
+      gradient.addColorStop(t, rgb(base, yarnBrightness(2 * t - 1)));
+    }
+    cache.set(key, gradient);
   }
+  return gradient;
+}
+
+function drawThread(ctx, x, y, width, height, color, isVertical, isOver, shading, gradients) {
+  if (isOver) {
+    ctx.fillStyle = `rgba(0,0,0,${shading.shadowAlpha})`;
+    ctx.fillRect(x + shading.shadowOffset, y + shading.shadowOffset, width, height);
+  }
+
+  if (shading.round) {
+    ctx.fillStyle = yarnGradient(ctx, gradients, color, isVertical, width, height);
+    ctx.translate(x, y);
+    ctx.fillRect(0, 0, width, height);
+    ctx.translate(-x, -y);
+    return;
+  }
+
+  const { band, highlight, shade } = shading;
   ctx.fillStyle = color;
   ctx.fillRect(x, y, width, height);
 
@@ -388,13 +432,15 @@ export function renderTextile(canvas, params, layout, scale = 1) {
 
   // Anti-moiré softens the ground only; text and its shadow keep the crisp,
   // high-contrast shading so the lettering reads as before.
-  const groundShading = antiMoire ? softShading(threadWidth) : CRISP_SHADING;
+  const groundShading = antiMoire ? roundShading(threadWidth) : CRISP_SHADING;
+  const gradients = new Map();
   const shadingAt = (col, row) => (cellKind(col, row) === null ? groundShading : CRISP_SHADING);
 
-  // Anti-moiré: the gaps between ground threads show a mid-tone of the thread
-  // colors instead of the background, so they add no dark (or light) grid.
+  // Anti-moiré: the gaps between ground yarns show a mid-tone of the thread
+  // colors at the yarns' edge brightness instead of the background, so they
+  // read as shadowed gaps without a hard dark (or light) grid.
   if (antiMoire) {
-    ctx.fillStyle = midTone([warpColor1, warpColor2, weftColor1, weftColor2]);
+    ctx.fillStyle = midTone([warpColor1, warpColor2, weftColor1, weftColor2], ROUND_YARN.ambient);
     for (let row = 0; row < threadCountH; row++) {
       for (let col = 0; col < threadCountW; col++) {
         if (cellKind(col, row) === null) ctx.fillRect(offsetX + col * step, offsetY + row * step, step, step);
@@ -412,10 +458,10 @@ export function renderTextile(canvas, params, layout, scale = 1) {
         const warpIsOver = (row + col) % 2 === 0;
         const shading = shadingAt(col, row);
         if ((pass === 0) !== warpIsOver) {
-          drawThread(ctx, x, y, threadWidth, threadWidth + GAP, warpColor(col, row), true, warpIsOver, shading);
+          drawThread(ctx, x, y, threadWidth, threadWidth + GAP, warpColor(col, row), true, warpIsOver, shading, gradients);
         }
         if ((pass === 0) === warpIsOver) {
-          drawThread(ctx, x, y, threadWidth + GAP, threadWidth, weftColor(row, col), false, !warpIsOver, shading);
+          drawThread(ctx, x, y, threadWidth + GAP, threadWidth, weftColor(row, col), false, !warpIsOver, shading, gradients);
         }
       }
     }
