@@ -9,7 +9,7 @@ An interactive web application for designing and visualizing woven textile patte
 - **Text Overlays**: Add multi-line text with customizable fonts, colors, and shadow effects
 - **Fringe**: Add vertical or horizontal fringe with adjustable length and density
 - **Size presets**: Open Graph, social posts, LinkedIn and X headers, slides, email, or a custom size, exported at 1×–4×
-- **Anti-moiré**: Sizes the threads for the width the graphic is shown at and shades every thread, lettering included, as a round yarn, so link previews, email and phone views show no interference bands. Choosing a size preset turns it on; "Preview at display size" shows the downscaled result before export
+- **Anti-moiré**: Starts the threads at the finest width that stays clean at the width the graphic is shown at (warning if you go thinner) and shades every thread, lettering included, as a round yarn, so link previews, email and phone views show no interference bands. Choosing a size preset turns it on; "Preview at display size" shows the downscaled result before export
 - **Export/Import**: Save designs as PNG images or JSON configuration files; every setting is also in the page URL, so a link reproduces the design
 
 ## Live Demo

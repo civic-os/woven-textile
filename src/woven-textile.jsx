@@ -10,8 +10,10 @@ import {
   THEMES,
   WEIGHT_OPTIONS,
 } from './textile/config';
-import { computeLayout, ensureFont, renderTextile } from './textile/render';
+import { computeLayout, ensureFont, renderTextile, safeThreadWidth } from './textile/render';
 import { decodeParams, encodeParams } from './textile/urlState';
+
+const THREAD_WIDTH_RANGE = [4, 16]; // the Thread Width slider's px range
 
 const inputClass =
   'w-full px-2 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm';
@@ -210,23 +212,31 @@ const WovenTextile = () => {
     }
   };
 
+  // The thinnest display-safe thread for these params, within the slider's range
+  const safeWidthFor = (next) => {
+    const safe = safeThreadWidth(next);
+    return safe === null ? next.threadWidth : Math.min(THREAD_WIDTH_RANGE[1], Math.max(THREAD_WIDTH_RANGE[0], safe));
+  };
+
   // A size preset means a graphic for a known channel, so it turns anti-moiré on
-  // with that channel's display width; the user can change either afterwards.
+  // with that channel's display width and starts from the finest display-safe
+  // thread; the user can change all three afterwards.
   const onSizePreset = (value) => {
     const preset = SIZE_PRESETS.find((p) => p.value === value);
     if (value === 'auto') {
       set({ sizePreset: value });
-    } else if (preset?.width) {
-      set({
-        sizePreset: value,
-        targetWidth: preset.width,
-        targetHeight: preset.height,
-        antiMoire: true,
-        minDisplayWidth: preset.displayWidth,
-      });
-    } else {
-      set({ sizePreset: value, antiMoire: true, minDisplayWidth: Math.round(params.targetWidth / 2) });
+      return;
     }
+    const patch = preset?.width
+      ? { sizePreset: value, targetWidth: preset.width, targetHeight: preset.height, antiMoire: true, minDisplayWidth: preset.displayWidth }
+      : { sizePreset: value, antiMoire: true, minDisplayWidth: Math.round(params.targetWidth / 2) };
+    set({ ...patch, threadWidth: safeWidthFor({ ...params, ...patch }) });
+  };
+
+  // Turning anti-moiré on raises threads that are thinner than display-safe
+  const onAntiMoire = (on) => {
+    const next = { ...params, antiMoire: on };
+    set(on ? { antiMoire: on, threadWidth: Math.max(params.threadWidth, safeWidthFor(next)) } : { antiMoire: on });
   };
 
   // Custom width: the display width follows it while it is still the default half
@@ -336,14 +346,14 @@ const WovenTextile = () => {
                 <input
                   type="checkbox"
                   checked={params.antiMoire}
-                  onChange={(e) => set({ antiMoire: e.target.checked })}
+                  onChange={(e) => onAntiMoire(e.target.checked)}
                   className="mr-2 h-4 w-4"
                 />
                 <span className="text-sm font-medium text-gray-700">Anti-moiré</span>
               </label>
               <p className="text-xs text-gray-500 mt-1">
-                Sizes the threads and softens the ground shading so the weave stays clean when the
-                graphic is shown small (link previews, email, phones).
+                Shades every thread as a round yarn and checks the thread width against the display width,
+                so the weave stays clean when the graphic is shown small (link previews, email, phones).
               </p>
             </div>
             <div className="col-span-2">
@@ -365,7 +375,13 @@ const WovenTextile = () => {
                   One weave repeat is {layout.repeatAtDisplay.toFixed(1)} px at that width.
                 </p>
               )}
-              {params.antiMoire && !layout.displaySafe && (
+              {params.antiMoire && !layout.displaySafe && layout.safeThreadWidth !== null && (
+                <p className="text-xs text-red-600 mt-1">
+                  Threads thinner than {layout.safeThreadWidth} px may show moiré at {params.minDisplayWidth} px
+                  wide (one repeat is {layout.repeatAtDisplay.toFixed(1)} px).
+                </p>
+              )}
+              {params.antiMoire && layout.safeThreadWidth === null && (
                 <p className="text-xs text-red-600 mt-1">
                   Too many threads to stay clean at {params.minDisplayWidth} px: lower the width in threads
                   or raise the display width.
@@ -398,13 +414,13 @@ const WovenTextile = () => {
               />
               <Slider
                 label="Thread Width"
-                min={4}
-                max={16}
+                min={THREAD_WIDTH_RANGE[0]}
+                max={THREAD_WIDTH_RANGE[1]}
                 value={params.threadWidth}
                 onChange={(v) => set({ threadWidth: v })}
                 display={
-                  layout.threadWidth > params.threadWidth
-                    ? `${params.threadWidth}px → ${layout.threadWidth}px (display-safe)`
+                  params.antiMoire && layout.safeThreadWidth !== null
+                    ? `${params.threadWidth}px (safe from ${layout.safeThreadWidth}px)`
                     : `${params.threadWidth}px`
                 }
               />
