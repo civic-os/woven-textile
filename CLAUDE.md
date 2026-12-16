@@ -19,7 +19,7 @@ npm run preview  # Preview production build
 
 - **src/woven-textile.jsx** - The UI: React state for the textile params, controls, preview, export/import, URL sync
 - **src/textile/render.js** - Pure layout and drawing:
-  - `computeLayout(params)` - canvas size, thread counts (derived from the size when a size preset is set), offsets, text sizing
+  - `computeLayout(params)` - canvas size, effective thread width (anti-moiré can widen it), thread counts (derived from the size when a size preset is set), offsets, text sizing
   - `renderTextile(canvas, params, layout, scale)` - draws into any canvas; the preview uses scale 1, PNG export uses the export scale
   - `ensureFont(family, weight)` - loads Google Fonts; canvas does not wait for web fonts, so the UI redraws when this resolves
   - Pattern generation (6 styles: simple, zigzag, diamond, afghan-border, tribal-stripe, kilim), text rasterized at one pixel per thread, seeded fringe
@@ -27,10 +27,15 @@ npm run preview  # Preview production build
 - **src/textile/urlState.js** - Encodes the params that differ from the defaults into the URL hash, and decodes them by default type
 - **src/App.jsx** - Simple wrapper that renders WovenTextile
 - **src/main.jsx** - React 19 entry point with StrictMode
+- **scripts/moire_check.py** - Dev-only moiré score for an exported PNG (needs opencv-python, numpy); not part of the build
 
 ## Key Implementation Details
 
 **Canvas Rendering**: 2D context with highlight/shade edges and drop shadows for a 3D thread look. Thread colors come from warp/weft intersection logic combined with pattern overlays. All coordinates are in layout px; the export scale only multiplies the backing store, so integer scales stay sharp.
+
+**Anti-moiré** (`antiMoire`, `minDisplayWidth`; off by default so old links and JSON render pixel-identical): widens threads so one weave repeat (2 × step) is at least 8 CSS px at `minDisplayWidth` (step ≥ 4 × width / minDisplayWidth, never below the user's thread width), and shades every yarn, letters and their shadow included, as round yarns: a cross-thread gradient from a Lambert profile lit from the top left (`ROUND_YARN`: flat crown, steep roll-off to the edges), a shadow offset scaled with the thread at alpha 0.12, and gaps filled at the edge brightness (ground: the thread colors' mid-tone; letters and shadow: their own color). The gradient is in layout px, so higher export scales render a finer curve rather than enlarged bands. With anti-moiré off, everything keeps the crisp 2 px bands. Choosing a size preset turns it on with the preset's `displayWidth`. Always render from `layout.threadWidth`, not `params.threadWidth`. Check changes with `scripts/moire_check.py` (≤ 3.0 is clean; the pre-anti-moiré OG card scores ~5.5).
+
+**Fringe**: strand width, wave and fray scale with the thread width (drawn for a 5 px thread), in every design.
 
 **Text Sizing**: `textScale` is a share of the weave height (the original rule, so saved designs reproduce); the weave width caps it, so long text shrinks rather than running off the cloth.
 

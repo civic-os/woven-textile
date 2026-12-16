@@ -11,6 +11,10 @@ export const DEFAULT_PARAMS = {
   transparentBackground: false,
   exportScale: 2,
 
+  // Anti-moiré: off by default so existing designs and links render unchanged
+  antiMoire: false,
+  minDisplayWidth: 500, // CSS px: the narrowest width the graphic is shown at
+
   // Weave
   threadCountW: 80,
   threadCountH: 32,
@@ -42,15 +46,17 @@ export const DEFAULT_PARAMS = {
 };
 
 // Width x height in px. 'auto' and 'custom' carry no size of their own.
+// displayWidth: the narrowest CSS width the graphic is usually shown at, which
+// anti-moiré sizes the threads for (custom uses half its width).
 export const SIZE_PRESETS = [
   { value: 'auto', label: 'Fit to threads' },
-  { value: 'og', label: 'Link preview / Open Graph (1200×630)', width: 1200, height: 630 },
-  { value: 'square', label: 'Square post (1080×1080)', width: 1080, height: 1080 },
-  { value: 'portrait', label: 'Portrait post (1080×1350)', width: 1080, height: 1350 },
-  { value: 'linkedin-banner', label: 'LinkedIn banner (1584×396)', width: 1584, height: 396 },
-  { value: 'x-header', label: 'X header (1500×500)', width: 1500, height: 500 },
-  { value: 'slide', label: 'Slide 16:9 (1920×1080)', width: 1920, height: 1080 },
-  { value: 'email', label: 'Email header (600×200)', width: 600, height: 200 },
+  { value: 'og', label: 'Link preview / Open Graph (1200×630)', width: 1200, height: 630, displayWidth: 500 },
+  { value: 'square', label: 'Square post (1080×1080)', width: 1080, height: 1080, displayWidth: 500 },
+  { value: 'portrait', label: 'Portrait post (1080×1350)', width: 1080, height: 1350, displayWidth: 500 },
+  { value: 'linkedin-banner', label: 'LinkedIn banner (1584×396)', width: 1584, height: 396, displayWidth: 1128 },
+  { value: 'x-header', label: 'X header (1500×500)', width: 1500, height: 500, displayWidth: 600 },
+  { value: 'slide', label: 'Slide 16:9 (1920×1080)', width: 1920, height: 1080, displayWidth: 960 },
+  { value: 'email', label: 'Email header (600×200)', width: 600, height: 200, displayWidth: 600 },
   { value: 'custom', label: 'Custom…' },
 ];
 
