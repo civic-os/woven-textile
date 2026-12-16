@@ -14,6 +14,9 @@ import { computeLayout, ensureFont, renderTextile, safeThreadWidth } from './tex
 import { decodeParams, encodeParams } from './textile/urlState';
 
 const THREAD_WIDTH_RANGE = [4, 16]; // the Thread Width slider's px range
+// A render takes 40–150 ms, so it waits until the settings stop changing for
+// this long; the controls update at once and the preview shows a spinner.
+const RENDER_DELAY_MS = 150;
 
 const inputClass =
   'w-full px-2 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm';
@@ -131,9 +134,21 @@ const WovenTextile = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const layout = useMemo(() => computeLayout(params), [params, fontEpoch]);
 
+  // The layout last drawn; the preview is stale (spinner) while it differs
+  const [drawnLayout, setDrawnLayout] = useState(null);
+  const hasDrawn = useRef(false);
   useEffect(() => {
-    renderTextile(canvasRef.current, params, layout, 1);
+    const id = setTimeout(
+      () => {
+        renderTextile(canvasRef.current, params, layout, 1);
+        hasDrawn.current = true;
+        setDrawnLayout(layout);
+      },
+      hasDrawn.current ? RENDER_DELAY_MS : 0,
+    );
+    return () => clearTimeout(id);
   }, [params, layout]);
+  const rendering = drawnLayout !== layout;
 
   // Keep the URL in step with the design, debounced: Safari throws after
   // ~100 history calls in 10 seconds, which a slider drag can reach.
@@ -630,10 +645,13 @@ const WovenTextile = () => {
               </label>
             </div>
           </div>
-          <div className={`w-full flex ${previewAtDisplay || fitPreview ? 'justify-center' : 'overflow-auto'}`}>
+          <div
+            className={`relative w-full flex ${previewAtDisplay || fitPreview ? 'justify-center' : 'overflow-auto'}`}
+            aria-busy={rendering}
+          >
             <canvas
               ref={canvasRef}
-              className="border border-gray-200 shrink-0"
+              className={`border border-gray-200 shrink-0 transition-opacity ${rendering ? 'opacity-60' : ''}`}
               style={{
                 // At display size the browser downscales the canvas the way a feed
                 // or mail client would, so any moiré shows here before export.
@@ -646,6 +664,16 @@ const WovenTextile = () => {
                 backgroundSize: '16px 16px',
               }}
             />
+            {rendering && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div
+                  role="status"
+                  className="h-10 w-10 rounded-full border-4 border-white/70 border-t-blue-600 animate-spin shadow"
+                >
+                  <span className="sr-only">Rendering…</span>
+                </div>
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap gap-2 justify-center items-center">
             <label htmlFor="export-scale" className="text-sm text-gray-700">Export scale</label>

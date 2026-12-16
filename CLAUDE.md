@@ -39,6 +39,8 @@ npm run preview  # Preview production build
 
 **Text Sizing**: `textScale` is a share of the weave height (the original rule, so saved designs reproduce); the weave width caps it, so long text shrinks rather than running off the cloth.
 
+**Preview Rendering**: a render takes 40–150 ms, so the preview redraws only after the settings stop changing for `RENDER_DELAY_MS` (150 ms); the controls and their layout-derived labels update at once, and the stale canvas is dimmed under a spinner meanwhile. Exports render synchronously.
+
 **Sharing**: Settings live in the URL hash (debounced `replaceState`; Safari throws past ~100 history calls in 10 s). JSON export/import holds the same params.
 
 ## Tech Stack
