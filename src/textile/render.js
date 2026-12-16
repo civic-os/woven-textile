@@ -7,6 +7,10 @@ const GAP = 2; // px between adjacent threads
 const MIN_THREADS = 8;
 const LINE_HEIGHT = 1.2; // text line height, in multiples of the font size
 const MIN_LEGIBLE_FONT = 8; // text font size in threads below which letters stop reading
+// Anti-moiré: one weave repeat (two threads) spans at least this many display px
+// at the narrowest display width, so downscaling cannot alias it into beats.
+const MIN_REPEAT_DISPLAY_PX = 8;
+const FRINGE_REFERENCE_WIDTH = 5; // thread width the fringe's wave and fray are drawn for
 
 const SHADOW_OFFSETS = {
   tl: [-1, -1], t: [0, -1], tr: [1, -1],
@@ -58,12 +62,16 @@ function fontSpec(family, weight, size) {
 // Everything about size and placement, computed once and shared by the preview,
 // the export and the controls.
 export function computeLayout(params) {
-  const { threadWidth, fringeLength, fringePosition, padding, sizePreset } = params;
-  const step = threadWidth + GAP;
+  const { fringeLength, fringePosition, padding, sizePreset, antiMoire, minDisplayWidth } = params;
   const vertical = fringePosition === 'vertical';
   const fringeX = vertical ? 0 : fringeLength;
   const fringeY = vertical ? fringeLength : 0;
+  const marginX = 2 * (fringeX + padding);
+  const marginY = 2 * (fringeY + padding);
+  const minStep = (MIN_REPEAT_DISPLAY_PX / 2) / Math.max(1, minDisplayWidth); // per layout px of width
 
+  let threadWidth = params.threadWidth;
+  let displaySafe = true;
   let threadCountW;
   let threadCountH;
   let width;
@@ -72,15 +80,28 @@ export function computeLayout(params) {
   if (sizePreset === 'auto') {
     threadCountW = params.threadCountW;
     threadCountH = params.threadCountH;
-    width = threadCountW * step + 2 * (fringeX + padding);
-    height = threadCountH * step + 2 * (fringeY + padding);
+    if (antiMoire) {
+      // The width grows with the step here: step ≥ minStep × (countW × step + marginX)
+      // has a solution only while the threads fit the display width at all.
+      const room = 1 - minStep * threadCountW;
+      if (room > 0) {
+        threadWidth = Math.max(threadWidth, Math.ceil((minStep * marginX) / room) - GAP);
+      } else {
+        displaySafe = false;
+      }
+    }
+    width = threadCountW * (threadWidth + GAP) + marginX;
+    height = threadCountH * (threadWidth + GAP) + marginY;
   } else {
     const preset = SIZE_PRESETS.find((p) => p.value === sizePreset);
     width = preset?.width ?? params.targetWidth;
     height = preset?.height ?? params.targetHeight;
-    threadCountW = Math.max(MIN_THREADS, Math.floor((width - 2 * (fringeX + padding)) / step));
-    threadCountH = Math.max(MIN_THREADS, Math.floor((height - 2 * (fringeY + padding)) / step));
+    if (antiMoire) threadWidth = Math.max(threadWidth, Math.ceil(minStep * width) - GAP);
+    threadCountW = Math.max(MIN_THREADS, Math.floor((width - marginX) / (threadWidth + GAP)));
+    threadCountH = Math.max(MIN_THREADS, Math.floor((height - marginY) / (threadWidth + GAP)));
   }
+
+  const step = threadWidth + GAP;
 
   const weaveWidth = threadCountW * step;
   const weaveHeight = threadCountH * step;
@@ -89,6 +110,9 @@ export function computeLayout(params) {
   return {
     width,
     height,
+    threadWidth, // effective: anti-moiré may widen the threads past params.threadWidth
+    displaySafe, // false when anti-moiré cannot reach the display-safe size (too many threads)
+    repeatAtDisplay: antiMoire ? (2 * step * minDisplayWidth) / width : null, // CSS px
     step,
     threadCountW,
     threadCountH,
@@ -228,21 +252,50 @@ function patternColor(style, col, patternIndex, c1, c2, accent) {
   }
 }
 
-function drawThread(ctx, x, y, width, height, color, isVertical, isOver) {
+function hexToRgb(hex) {
+  const num = parseInt(hex.slice(1), 16);
+  return [(num >> 16) & 0xff, (num >> 8) & 0xff, num & 0xff];
+}
+
+// The average of the given colors, as a canvas color string.
+function midTone(colors) {
+  const rgbs = colors.map(hexToRgb);
+  const avg = (i) => Math.round(rgbs.reduce((sum, rgb) => sum + rgb[i], 0) / rgbs.length);
+  return `rgb(${avg(0)},${avg(1)},${avg(2)})`;
+}
+
+// Edge shading for a thread. CRISP is the original look, kept for text and
+// every design without anti-moiré. Soft shading is the anti-moiré ground: bands
+// that scale with the thread and lower contrast, so no fixed 1–2 px detail is
+// left to alias when the graphic is shown small.
+const CRISP_SHADING = { band: 2, highlight: 30, shade: -40, shadowOffset: 2, shadowAlpha: 0.25 };
+
+function softShading(threadWidth) {
+  return {
+    band: Math.max(1, Math.round(threadWidth * 0.2)),
+    highlight: 16,
+    shade: -20,
+    shadowOffset: Math.max(1, Math.round(threadWidth * 0.25)),
+    shadowAlpha: 0.12,
+  };
+}
+
+function drawThread(ctx, x, y, width, height, color, isVertical, isOver, shading) {
+  const { band, highlight, shade, shadowOffset, shadowAlpha } = shading;
   if (isOver) {
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    ctx.fillRect(x + 2, y + 2, width, height);
+    ctx.fillStyle = `rgba(0,0,0,${shadowAlpha})`;
+    ctx.fillRect(x + shadowOffset, y + shadowOffset, width, height);
   }
   ctx.fillStyle = color;
   ctx.fillRect(x, y, width, height);
 
   // Highlight on the top/left edge, shade on the bottom/right edge
-  ctx.fillStyle = adjustColor(color, 30);
-  if (isVertical) ctx.fillRect(x, y, 2, height);
-  else ctx.fillRect(x, y, width, 2);
-  ctx.fillStyle = adjustColor(color, -40);
-  if (isVertical) ctx.fillRect(x + width - 2, y, 2, height);
-  else ctx.fillRect(x, y + height - 2, width, 2);
+  ctx.fillStyle = adjustColor(color, highlight);
+  if (isVertical) ctx.fillRect(x, y, band, height);
+  else ctx.fillRect(x, y, width, band);
+  ctx.fillStyle = adjustColor(color, shade);
+  if (isVertical) ctx.fillRect(x + width - band, y, band, height);
+  else ctx.fillRect(x, y + height - band, width, band);
 }
 
 function drawFringe(ctx, startX, startY, dirX, dirY, length, color, seed, threadWidth) {
@@ -252,12 +305,14 @@ function drawFringe(ctx, startX, startY, dirX, dirY, length, color, seed, thread
     return x - Math.floor(x);
   };
 
+  // Strand, wave and fray are sized for a 5 px thread and scale with the thread
+  const k = threadWidth / FRINGE_REFERENCE_WIDTH;
   const threadLen = length * (0.6 + random(seed) * 0.4);
-  const waviness = 3 + random(seed + 1) * 4;
+  const waviness = (3 + random(seed + 1) * 4) * k;
   const waves = 2 + Math.floor(random(seed + 2) * 3);
 
   ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(2, threadWidth * 0.4);
+  ctx.lineWidth = Math.max(1, threadWidth * 0.5);
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(startX, startY);
@@ -272,10 +327,10 @@ function drawFringe(ctx, startX, startY, dirX, dirY, length, color, seed, thread
   const endWave = Math.sin(Math.PI * waves + seed) * waviness;
   const endX = startX + dirX * threadLen - dirY * endWave;
   const endY = startY + dirY * threadLen + dirX * endWave;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = Math.max(1, threadWidth * 0.2);
   for (let i = 0; i < 3; i++) {
     const angle = (random(seed + 10 + i) - 0.5) * Math.PI * 0.5;
-    const frayLen = 5 + random(seed + 20 + i) * 8;
+    const frayLen = (5 + random(seed + 20 + i) * 8) * k;
     ctx.beginPath();
     ctx.moveTo(endX, endY);
     ctx.lineTo(
@@ -291,13 +346,13 @@ function drawFringe(ctx, startX, startY, dirX, dirY, length, color, seed, thread
 // integer scale keeps thread edges sharp.
 export function renderTextile(canvas, params, layout, scale = 1) {
   const {
-    threadWidth, patternRows, fringeLength, fringePosition, showPattern, patternStyle,
+    antiMoire, patternRows, fringeLength, fringePosition, showPattern, patternStyle,
     patternColor1, patternColor2, patternAccent,
     warpColor1, warpColor2, weftColor1, weftColor2,
     textColor, textShadowColor, textShadowDirection,
     backgroundColor, transparentBackground,
   } = params;
-  const { width, height, step, threadCountW, threadCountH, weaveWidth, weaveHeight, offsetX, offsetY } = layout;
+  const { width, height, threadWidth, step, threadCountW, threadCountH, weaveWidth, weaveHeight, offsetX, offsetY } = layout;
 
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
@@ -331,6 +386,22 @@ export function renderTextile(canvas, params, layout, scale = 1) {
     return row % 2 === 0 ? weftColor1 : weftColor2;
   };
 
+  // Anti-moiré softens the ground only; text and its shadow keep the crisp,
+  // high-contrast shading so the lettering reads as before.
+  const groundShading = antiMoire ? softShading(threadWidth) : CRISP_SHADING;
+  const shadingAt = (col, row) => (cellKind(col, row) === null ? groundShading : CRISP_SHADING);
+
+  // Anti-moiré: the gaps between ground threads show a mid-tone of the thread
+  // colors instead of the background, so they add no dark (or light) grid.
+  if (antiMoire) {
+    ctx.fillStyle = midTone([warpColor1, warpColor2, weftColor1, weftColor2]);
+    for (let row = 0; row < threadCountH; row++) {
+      for (let col = 0; col < threadCountW; col++) {
+        if (cellKind(col, row) === null) ctx.fillRect(offsetX + col * step, offsetY + row * step, step, step);
+      }
+    }
+  }
+
   // Plain weave. Pass 0 draws every segment that lies under, pass 1 every
   // segment that lies over, so overlaps stack correctly.
   for (let pass = 0; pass < 2; pass++) {
@@ -339,11 +410,12 @@ export function renderTextile(canvas, params, layout, scale = 1) {
         const x = offsetX + col * step;
         const y = offsetY + row * step;
         const warpIsOver = (row + col) % 2 === 0;
+        const shading = shadingAt(col, row);
         if ((pass === 0) !== warpIsOver) {
-          drawThread(ctx, x, y, threadWidth, threadWidth + GAP, warpColor(col, row), true, warpIsOver);
+          drawThread(ctx, x, y, threadWidth, threadWidth + GAP, warpColor(col, row), true, warpIsOver, shading);
         }
         if ((pass === 0) === warpIsOver) {
-          drawThread(ctx, x, y, threadWidth + GAP, threadWidth, weftColor(row, col), false, !warpIsOver);
+          drawThread(ctx, x, y, threadWidth + GAP, threadWidth, weftColor(row, col), false, !warpIsOver, shading);
         }
       }
     }

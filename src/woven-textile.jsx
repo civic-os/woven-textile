@@ -111,6 +111,7 @@ const WovenTextile = () => {
   // the real face rather than the fallback.
   const [fontEpoch, setFontEpoch] = useState(0);
   const [fitPreview, setFitPreview] = useState(true);
+  const [previewAtDisplay, setPreviewAtDisplay] = useState(false); // show at minDisplayWidth CSS px
   const [previewWidth, setPreviewWidth] = useState(0); // on-screen px
   const [linkCopied, setLinkCopied] = useState(false);
 
@@ -209,10 +210,34 @@ const WovenTextile = () => {
     }
   };
 
+  // A size preset means a graphic for a known channel, so it turns anti-moiré on
+  // with that channel's display width; the user can change either afterwards.
   const onSizePreset = (value) => {
     const preset = SIZE_PRESETS.find((p) => p.value === value);
-    set(preset?.width ? { sizePreset: value, targetWidth: preset.width, targetHeight: preset.height } : { sizePreset: value });
+    if (value === 'auto') {
+      set({ sizePreset: value });
+    } else if (preset?.width) {
+      set({
+        sizePreset: value,
+        targetWidth: preset.width,
+        targetHeight: preset.height,
+        antiMoire: true,
+        minDisplayWidth: preset.displayWidth,
+      });
+    } else {
+      set({ sizePreset: value, antiMoire: true, minDisplayWidth: Math.round(params.targetWidth / 2) });
+    }
   };
+
+  // Custom width: the display width follows it while it is still the default half
+  const onCustomWidth = (targetWidth) =>
+    setParams((prev) => ({
+      ...prev,
+      targetWidth,
+      ...(prev.minDisplayWidth === Math.round(prev.targetWidth / 2)
+        ? { minDisplayWidth: Math.round(targetWidth / 2) }
+        : {}),
+    }));
 
   const textInfo = layout.text;
 
@@ -251,7 +276,7 @@ const WovenTextile = () => {
                     min={100}
                     max={8000}
                     value={params.targetWidth}
-                    onChange={(e) => set({ targetWidth: Math.max(1, Number(e.target.value) || 0) })}
+                    onChange={(e) => onCustomWidth(Math.max(1, Number(e.target.value) || 0))}
                     className={inputClass}
                   />
                   <span className="text-gray-500">×</span>
@@ -305,6 +330,49 @@ const WovenTextile = () => {
               </div>
             </div>
           </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+            <div className="col-span-2">
+              <label className="flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={params.antiMoire}
+                  onChange={(e) => set({ antiMoire: e.target.checked })}
+                  className="mr-2 h-4 w-4"
+                />
+                <span className="text-sm font-medium text-gray-700">Anti-moiré</span>
+              </label>
+              <p className="text-xs text-gray-500 mt-1">
+                Sizes the threads and softens the ground shading so the weave stays clean when the
+                graphic is shown small (link previews, email, phones).
+              </p>
+            </div>
+            <div className="col-span-2">
+              <label htmlFor="min-display-width" className={labelClass}>Shown at least</label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="min-display-width"
+                  type="number"
+                  min={100}
+                  max={8000}
+                  value={params.minDisplayWidth}
+                  onChange={(e) => set({ minDisplayWidth: Math.max(1, Number(e.target.value) || 0) })}
+                  className={inputClass}
+                />
+                <span className="text-sm text-gray-500 whitespace-nowrap">px wide (CSS)</span>
+              </div>
+              {params.antiMoire && layout.displaySafe && (
+                <p className="text-xs text-gray-500 mt-1">
+                  One weave repeat is {layout.repeatAtDisplay.toFixed(1)} px at that width.
+                </p>
+              )}
+              {params.antiMoire && !layout.displaySafe && (
+                <p className="text-xs text-red-600 mt-1">
+                  Too many threads to stay clean at {params.minDisplayWidth} px: lower the width in threads
+                  or raise the display width.
+                </p>
+              )}
+            </div>
+          </div>
 
           {/* Weave */}
           <div className="border-t pt-4">
@@ -334,7 +402,11 @@ const WovenTextile = () => {
                 max={16}
                 value={params.threadWidth}
                 onChange={(v) => set({ threadWidth: v })}
-                display={`${params.threadWidth}px`}
+                display={
+                  layout.threadWidth > params.threadWidth
+                    ? `${params.threadWidth}px → ${layout.threadWidth}px (display-safe)`
+                    : `${params.threadWidth}px`
+                }
               />
               <Slider
                 label="Pattern Rows"
@@ -516,24 +588,44 @@ const WovenTextile = () => {
           <div className="w-full flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
             <span>
               {layout.width} × {layout.height} px
-              {fitPreview && previewZoom < 0.999 && ` · preview at ${Math.round(previewZoom * 100)}%`}
+              {(fitPreview || previewAtDisplay) &&
+                Math.abs(previewZoom - 1) > 0.001 &&
+                ` · preview at ${Math.round(previewZoom * 100)}%`}
             </span>
-            <label className="flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={fitPreview}
-                onChange={(e) => setFitPreview(e.target.checked)}
-                className="mr-2 h-4 w-4"
-              />
-              Fit preview to window
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={previewAtDisplay}
+                  onChange={(e) => setPreviewAtDisplay(e.target.checked)}
+                  className="mr-2 h-4 w-4"
+                />
+                Preview at display size ({params.minDisplayWidth} px)
+              </label>
+              <label className={`flex items-center cursor-pointer ${previewAtDisplay ? 'opacity-50' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={fitPreview}
+                  disabled={previewAtDisplay}
+                  onChange={(e) => setFitPreview(e.target.checked)}
+                  className="mr-2 h-4 w-4"
+                />
+                Fit preview to window
+              </label>
+            </div>
           </div>
-          <div className={`w-full flex ${fitPreview ? 'justify-center' : 'overflow-auto'}`}>
+          <div className={`w-full flex ${previewAtDisplay || fitPreview ? 'justify-center' : 'overflow-auto'}`}>
             <canvas
               ref={canvasRef}
               className="border border-gray-200 shrink-0"
               style={{
-                ...(fitPreview ? { maxWidth: '100%', maxHeight: '70vh', width: 'auto', height: 'auto' } : {}),
+                // At display size the browser downscales the canvas the way a feed
+                // or mail client would, so any moiré shows here before export.
+                ...(previewAtDisplay
+                  ? { width: `${params.minDisplayWidth}px`, height: 'auto' }
+                  : fitPreview
+                    ? { maxWidth: '100%', maxHeight: '70vh', width: 'auto', height: 'auto' }
+                    : {}),
                 backgroundImage: 'repeating-conic-gradient(#e5e7eb 0% 25%, #ffffff 0% 50%)',
                 backgroundSize: '16px 16px',
               }}
